@@ -1,11 +1,17 @@
 package io.github.nexalloy.`2eno`.instagram
 
+import io.github.nexalloy.morphe.Opcode
+import io.github.nexalloy.morphe.findClassDirect
+import io.github.nexalloy.morphe.findFieldDirect
 import io.github.nexalloy.morphe.findMethodDirect
 import io.github.nexalloy.morphe.findMethodListDirect
+import io.github.nexalloy.morphe.opcodeEnum
+import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
+import org.luckypray.dexkit.result.FieldData
 import java.lang.reflect.Modifier
 
-// Fingerprints for the stealth follow patch, checked against Instagram 447.0.0.55.81.
+// Fingerprints for the stealth follow and collection export patches, checked against Instagram 447.0.0.55.81.
 
 internal const val USER_SESSION_CLASS = "com.instagram.common.session.UserSession"
 internal const val REEL_RESPONSE_ITEM = "com.instagram.model.reels.ReelResponseItem"
@@ -163,3 +169,53 @@ val profilePictureActionConstructor = findMethodDirect {
                 listOf("java.lang.String", "kotlin.jvm.functions.Function0", "int", "boolean")
         }
 }
+
+internal const val SAVED_COLLECTION_CLASS = "com.instagram.save.model.SavedCollection"
+
+/** The module name of the "⋯" menu of a saved collection. */
+internal const val COLLECTION_OPTIONS_MODULE = "SavedCollectionOptionsActionSheet"
+
+private fun DexKitBridge.collectionOptionsMethodData() = findMethod {
+    matcher { usingStrings(listOf(COLLECTION_OPTIONS_MODULE), StringMatchType.Equals) }
+}.single()
+
+/**
+ * Shows the "⋯" menu of a saved collection (Edit collection, Select, Delete collection, ...), a bottom sheet with
+ * the module name [COLLECTION_OPTIONS_MODULE].
+ */
+val collectionOptionsMethod = findMethodDirect { collectionOptionsMethodData() }
+
+/**
+ * The builder of that bottom sheet, the class created right after the module name. It is created with
+ * `(Context, session, String moduleName)`.
+ */
+val collectionOptionsBuilderClass = findClassDirect {
+    val instructions = collectionOptionsMethodData().instructions
+    val module = instructions.indexOfFirst { it.string == COLLECTION_OPTIONS_MODULE }
+    instructions.drop(module + 1).first { it.opcodeEnum == Opcode.NEW_INSTANCE }.classRef!!
+}
+
+/**
+ * The `String` field of `SavedCollection` the JSON writer of a collection writes as [key], the field read last
+ * before the key.
+ */
+private fun DexKitBridge.savedCollectionStringField(key: String): FieldData {
+    val writer = findMethod {
+        matcher {
+            returnType = "void"
+            paramTypes(null, SAVED_COLLECTION_CLASS)
+            usingStrings(listOf("collection_id", "collection_name"), StringMatchType.Equals)
+        }
+    }.single()
+    val instructions = writer.instructions
+    val keyIndex = instructions.indexOfFirst { it.string == key }
+    return instructions.take(keyIndex).last { instruction ->
+        instruction.fieldRef?.let { it.declaredClassName == SAVED_COLLECTION_CLASS && it.typeName == "java.lang.String" } == true
+    }.fieldRef!!
+}
+
+/** The id of a saved collection. */
+val savedCollectionIdField = findFieldDirect { savedCollectionStringField("collection_id") }
+
+/** The name of a saved collection. */
+val savedCollectionNameField = findFieldDirect { savedCollectionStringField("collection_name") }
