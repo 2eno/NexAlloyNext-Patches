@@ -12,6 +12,8 @@ import android.widget.Toast
 import io.github.nexalloy.PatcherLog
 import io.github.nexalloy.hookMethod
 import io.github.nexalloy.patch
+import io.github.nexalloy.`2eno`.instagram.ApiHeaders
+import io.github.nexalloy.`2eno`.instagram.captureApiHeaders
 import io.github.nexalloy.`2eno`.instagram.friendshipStatusMapMethod
 import io.github.nexalloy.`2eno`.instagram.jsonParserFromStringMethods
 import io.github.nexalloy.`2eno`.instagram.profilePictureActionConstructor
@@ -23,13 +25,10 @@ import io.github.nexalloy.`2eno`.instagram.userIdGetterMethods
 import io.github.nexalloy.`2eno`.instagram.userIsPrivateMethod
 import org.json.JSONObject
 import java.lang.ref.WeakReference
-import java.lang.reflect.Field
 import java.lang.reflect.Method
-import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 private const val PREFERENCES = "nexalloy_stealth_follow"
@@ -44,9 +43,6 @@ private const val RETRY_INTERVAL = 30 * 1000L
 
 /** Reels requested in one call. */
 private const val BATCH_SIZE = 20
-
-/** Headers of Instagram's requests that are not copied to the requests of the patch. */
-private val SKIPPED_HEADERS = setOf("host", "content-length", "content-type", "accept-encoding", "connection")
 
 private const val FOLLOW_LABEL = "Stealth follow"
 private const val FOLLOW_UNFOLLOW_LABEL = "Stealth unfollow"
@@ -96,77 +92,6 @@ private class StealthAccounts(context: Context) {
 }
 
 /**
- * Header names that mark a request as the signed-in API traffic whose headers the patch reuses. Instagram holds its
- * request headers in a `Map<String, String>` field of the request (the same map Piko's LimitFeedToFollowingProfiles
- * reads), so the capture keys off one of these rather than a literal "Authorization" that a build may not carry.
- */
-private val AUTH_HEADERS = setOf("authorization", "cookie", "ig-u-ds-user-id", "ig-u-rur", "x-ig-www-claim")
-
-/**
- * The headers Instagram sends with its API requests, so the patch can fetch stories as the signed-in account.
- */
-private object ApiHeaders {
-    @Volatile
-    var headers: Map<String, String> = emptyMap()
-        private set
-
-    // The size of the fullest authenticated header set captured so far, so a later, sparser request does not replace
-    // a good capture.
-    @Volatile
-    private var captured = 0
-
-    private val objectFields = ConcurrentHashMap<Class<*>, List<Field>>()
-
-    /**
-     * Reads the headers of an authenticated request among [args] (the `TigonServiceLayer.startRequest` request). The
-     * headers are a `Map<String, String>` field of the request, or on some builds a list of `Name: value` / map-entry
-     * header objects. The fullest set carrying an auth header is kept.
-     */
-    fun capture(args: Array<Any?>) {
-        for (request in args) {
-            request ?: continue
-            for (field in objectFields(request.javaClass)) {
-                val value = runCatching { field.get(request) }.getOrNull() ?: continue
-                val pairs = when (value) {
-                    is Map<*, *> -> value.entries.mapNotNull { pair(it.key?.toString(), it.value?.toString()) }
-                    is List<*> -> value.mapNotNull(::headerPair)
-                    else -> continue
-                }
-                if (pairs.none { it.first.lowercase() in AUTH_HEADERS }) continue
-                val kept = pairs.filter { it.first.lowercase() !in SKIPPED_HEADERS }.toMap()
-                if (kept.size < captured) continue
-                headers = kept
-                captured = kept.size
-                log("captured ${kept.size} request headers: ${kept.keys.sorted().joinToString()}")
-                return
-            }
-        }
-    }
-
-    /** A `Name: value` string, a `Name=value` string, or a map entry turned into a header pair. */
-    private fun headerPair(header: Any?): Pair<String, String>? {
-        header ?: return null
-        if (header is Map.Entry<*, *>) return pair(header.key?.toString(), header.value?.toString())
-        val text = header.toString()
-        text.indexOf(": ").takeIf { it > 0 }?.let { return pair(text.substring(0, it), text.substring(it + 2)) }
-        text.indexOf('=').takeIf { it > 0 }?.let { return pair(text.substring(0, it), text.substring(it + 1)) }
-        return null
-    }
-
-    private fun pair(name: String?, value: String?): Pair<String, String>? =
-        if (name.isNullOrEmpty() || value == null) null else name to value
-
-    private fun objectFields(clazz: Class<*>) = objectFields.getOrPut(clazz) {
-        generateSequence(clazz) { it.superclass }
-            .takeWhile { it != Any::class.java }
-            .flatMap { it.declaredFields.asSequence() }
-            .filter { !Modifier.isStatic(it.modifiers) && !it.type.isPrimitive }
-            .onEach { it.isAccessible = true }
-            .toList()
-    }
-}
-
-/**
  * The fetched stories of the stealth followed accounts.
  */
 private class StealthReels {
@@ -192,18 +117,7 @@ val StealthFollow = patch(
     fun toast(text: String) = mainHandler.post { Toast.makeText(appContext, text, Toast.LENGTH_SHORT).show() }
 
     // The headers of Instagram's API requests, reused for the requests of the patch.
-    ::tigonStartRequestMethods.dexMethodList.ifEmpty { throw Exception("TigonServiceLayer.startRequest not found") }
-        .forEach { method ->
-            method.hookMethod {
-                before { param ->
-                    try {
-                        ApiHeaders.capture(param.args)
-                    } catch (e: Exception) {
-                        PatcherLog.error(e) { "Could not read the request headers" }
-                    }
-                }
-            }
-        }
+    captureApiHeaders(::tigonStartRequestMethods.dexMethodList.map { it.getMethodInstance(classLoader) })
 
     // Instagram's own parser turns the JSON of the API into reels.
     val parseReel: Method = ::reelResponseParserMethod.method.apply { isAccessible = true }
