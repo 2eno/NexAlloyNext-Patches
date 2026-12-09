@@ -30,6 +30,7 @@ import io.github.nexalloy.`2eno`.instagram.collectionOptionsMethod
 import io.github.nexalloy.`2eno`.instagram.savedCollectionIdField
 import io.github.nexalloy.`2eno`.instagram.savedCollectionNameField
 import io.github.nexalloy.`2eno`.instagram.tigonStartRequestMethods
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -63,70 +64,114 @@ private fun activityOf(context: Context?): Activity? {
     return null
 }
 
+private const val SHORTCODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+/** The shortcode of a post from its numeric id, for media without a "code". */
+private fun shortcodeOf(pk: String): String? {
+    var number = pk.substringBefore('_').toBigIntegerOrNull()?.takeIf { it.signum() > 0 } ?: return null
+    val base = 64.toBigInteger()
+    val code = StringBuilder()
+    while (number.signum() > 0) {
+        val (quotient, remainder) = number.divideAndRemainder(base)
+        code.append(SHORTCODE_ALPHABET[remainder.toInt()])
+        number = quotient
+    }
+    return code.reverse().toString()
+}
+
 /**
  * The link of a post of the API, `https://www.instagram.com/reel/<code>/` for reels and `/p/<code>/` otherwise.
  */
 private fun linkOf(media: JSONObject): String? {
-    val code = media.optString("code").takeIf { it.isNotEmpty() } ?: return null
+    val code = media.optString("code").takeIf { it.isNotEmpty() && it != "null" }
+        ?: shortcodeOf(media.optString("pk").ifEmpty { media.optString("id") })
+        ?: return null
     val path = if (media.optString("product_type") == "clips") "reel" else "p"
     return "https://www.instagram.com/$path/$code/"
 }
+
+/** Whether [json] is a post: it has a shortcode, or an id and a media type. */
+private fun isMedia(json: JSONObject) =
+    (json.optString("code").isNotEmpty() && (json.has("pk") || json.has("id") || json.has("media_type"))) ||
+        (json.has("media_type") && (json.has("pk") || json.has("id")))
+
+/**
+ * Adds the links of the posts anywhere in [json] to [links]. The posts of a page are nested differently by the
+ * endpoints ("items", "save_media_response.items", "media" of an item), so the whole response is searched; a post
+ * is not searched further, so the items of a carousel are not listed on their own.
+ */
+private fun collectLinks(json: Any?, links: MutableSet<String>) {
+    when (json) {
+        is JSONObject -> {
+            if (isMedia(json)) {
+                linkOf(json)?.let(links::add)
+                return
+            }
+            for (key in json.keys()) {
+                if (key == "collection_info" || key == "tabs") continue
+                collectLinks(json.opt(key), links)
+            }
+        }
+        is JSONArray -> for (i in 0 until json.length()) collectLinks(json.opt(i), links)
+    }
+}
+
+/** The links of a collection, and the first responses of the endpoints when no post was found in them. */
+private class Export(val links: List<String>, val responses: String)
 
 /**
  * The links of all posts of a collection, fetched page by page from the collection feed with the headers of
  * Instagram's own requests. [progress] is called with the number of links so far after each page.
  */
-private fun fetchLinks(collectionId: String, allPosts: Boolean, progress: (Int) -> Unit): List<String> {
+private fun fetchLinks(collectionId: String, allPosts: Boolean, progress: (Int) -> Unit): Export {
     val headers = ApiHeaders.headers
     if (headers.isEmpty()) throw IOException("Instagram has not made a request yet, try again in a moment")
     val endpoints = if (allPosts) listOf("feed/saved/all/", "feed/saved/posts/")
-    else listOf("feed/collection/$collectionId/all/", "feed/collection/$collectionId/posts/")
+    else listOf("feed/collection/$collectionId/all/", "feed/collection/$collectionId/posts/", "feed/collection/$collectionId/")
 
-    var lastError: IOException? = null
+    val responses = StringBuilder("Request headers: ${headers.keys.sorted()}\n")
     for (endpoint in endpoints) {
         val links = LinkedHashSet<String>()
         var maxId: String? = null
         try {
             for (page in 0 until MAX_PAGES) {
                 val url = API + endpoint + (maxId?.let { "?max_id=" + URLEncoder.encode(it, "UTF-8") } ?: "")
-                val body = get(url, headers)
-                // The collection feeds ("/all/") nest the posts and the paging in "save_media_response", the saved
-                // posts feed has them at the top.
-                val response = body.optJSONObject("save_media_response") ?: body
-                val items = response.optJSONArray("items") ?: body.optJSONArray("items")
-                for (i in 0 until (items?.length() ?: 0)) {
-                    val item = items!!.optJSONObject(i) ?: continue
-                    linkOf(item.optJSONObject("media") ?: item)?.let(links::add)
-                }
+                val text = get(url, headers)
+                if (page == 0) responses.append("\n$endpoint:\n").append(text.take(200_000)).append('\n')
+                val body = JSONObject(text)
+                collectLinks(body, links)
                 if (page == 0 && links.isEmpty()) log("$endpoint: no posts in the keys ${body.keys().asSequence().toList()}")
                 progress(links.size)
+                // The collection feeds ("/all/") nest the paging in "save_media_response", the others have it at the top.
+                val response = body.optJSONObject("save_media_response") ?: body
                 fun paging(key: String) = if (response.has(key)) response else body
                 maxId = paging("next_max_id").optString("next_max_id").takeIf { it.isNotEmpty() && it != "null" }
                 if (!paging("more_available").optBoolean("more_available") || maxId == null) break
                 Thread.sleep(400)
             }
             // An endpoint without posts may only not fit this collection: the next one is tried.
-            if (links.isNotEmpty()) return links.toList()
-        } catch (e: IOException) {
-            // The first endpoint may not exist for this collection; the next one is tried before failing.
+            if (links.isNotEmpty()) return Export(links.toList(), "")
+        } catch (e: Exception) {
             if (links.isNotEmpty()) throw e
             log("$endpoint failed: $e")
-            lastError = e
+            responses.append("\n$endpoint failed: $e\n")
         }
     }
-    lastError?.let { throw it }
-    return emptyList()
+    return Export(emptyList(), responses.toString())
 }
 
-private fun get(url: String, headers: Map<String, String>): JSONObject {
+private fun get(url: String, headers: Map<String, String>): String {
     val connection = URL(url).openConnection() as HttpURLConnection
     try {
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
         headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
         val code = connection.responseCode
-        if (code !in 200..299) throw IOException("HTTP $code")
-        return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+        if (code !in 200..299) {
+            val error = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+            throw IOException("HTTP $code ${error.orEmpty().take(300)}".trim())
+        }
+        return connection.inputStream.bufferedReader().use { it.readText() }
     } finally {
         connection.disconnect()
     }
@@ -216,14 +261,21 @@ val ExportCollection = patch(
         executor.execute {
             try {
                 var lastReported = 0
-                val links = fetchLinks(collectionId, allPosts) { count ->
+                val export = fetchLinks(collectionId, allPosts) { count ->
                     if (count - lastReported >= 200) {
                         lastReported = count
                         toast(appContext, "$count links so far…")
                     }
                 }
+                val links = export.links
                 if (links.isEmpty()) {
-                    toast(appContext, "\"$name\" has no posts")
+                    // Instagram's answer is saved, so it can be checked why no post was found.
+                    val file = saveText(appContext, "$name (Instagram response)", export.responses)
+                    toast(
+                        appContext,
+                        "No posts found in \"$name\"" +
+                            (file?.let { ". Instagram's response was saved to Downloads/$EXPORT_FOLDER/$it" } ?: ""),
+                    )
                     return@execute
                 }
                 val text = links.joinToString("\n", postfix = "\n")
