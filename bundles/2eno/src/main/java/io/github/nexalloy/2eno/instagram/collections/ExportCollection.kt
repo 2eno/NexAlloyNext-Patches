@@ -90,17 +90,23 @@ private fun fetchLinks(collectionId: String, allPosts: Boolean, progress: (Int) 
             for (page in 0 until MAX_PAGES) {
                 val url = API + endpoint + (maxId?.let { "?max_id=" + URLEncoder.encode(it, "UTF-8") } ?: "")
                 val body = get(url, headers)
-                val items = body.optJSONArray("items")
+                // The collection feeds ("/all/") nest the posts and the paging in "save_media_response", the saved
+                // posts feed has them at the top.
+                val response = body.optJSONObject("save_media_response") ?: body
+                val items = response.optJSONArray("items") ?: body.optJSONArray("items")
                 for (i in 0 until (items?.length() ?: 0)) {
                     val item = items!!.optJSONObject(i) ?: continue
                     linkOf(item.optJSONObject("media") ?: item)?.let(links::add)
                 }
+                if (page == 0 && links.isEmpty()) log("$endpoint: no posts in the keys ${body.keys().asSequence().toList()}")
                 progress(links.size)
-                maxId = body.optString("next_max_id").takeIf { it.isNotEmpty() && it != "null" }
-                if (!body.optBoolean("more_available") || maxId == null) return links.toList()
+                fun paging(key: String) = if (response.has(key)) response else body
+                maxId = paging("next_max_id").optString("next_max_id").takeIf { it.isNotEmpty() && it != "null" }
+                if (!paging("more_available").optBoolean("more_available") || maxId == null) break
                 Thread.sleep(400)
             }
-            return links.toList()
+            // An endpoint without posts may only not fit this collection: the next one is tried.
+            if (links.isNotEmpty()) return links.toList()
         } catch (e: IOException) {
             // The first endpoint may not exist for this collection; the next one is tried before failing.
             if (links.isNotEmpty()) throw e
@@ -108,7 +114,8 @@ private fun fetchLinks(collectionId: String, allPosts: Boolean, progress: (Int) 
             lastError = e
         }
     }
-    throw lastError ?: IOException("No posts")
+    lastError?.let { throw it }
+    return emptyList()
 }
 
 private fun get(url: String, headers: Map<String, String>): JSONObject {
