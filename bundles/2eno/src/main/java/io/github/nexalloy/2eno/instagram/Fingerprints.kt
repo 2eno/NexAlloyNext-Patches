@@ -219,3 +219,17 @@ val savedCollectionIdField = findFieldDirect { savedCollectionStringField("colle
 
 /** The name of a saved collection. */
 val savedCollectionNameField = findFieldDirect { savedCollectionStringField("collection_name") }
+
+/**
+ * Builds Instagram's user agent, `Instagram <version> Android (<sdk>/<release>; <dpi>dpi; <w>x<h>; ...)`, from a
+ * `Context`. Tigon adds it natively, so the patches add it to their own requests.
+ */
+val userAgentMethod = findMethodDirect {
+    findMethod {
+        matcher {
+            returnType = "java.lang.String"
+            paramTypes("android.content.Context")
+            usingStrings(listOf("%sdpi; %sx%s", "%s %s Android %s"), StringMatchType.Equals)
+        }
+    }.single()
+}

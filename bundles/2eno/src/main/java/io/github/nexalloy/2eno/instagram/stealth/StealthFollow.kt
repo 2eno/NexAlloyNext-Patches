@@ -21,6 +21,7 @@ import io.github.nexalloy.`2eno`.instagram.profilePictureActionsMethod
 import io.github.nexalloy.`2eno`.instagram.reelResponseParserMethod
 import io.github.nexalloy.`2eno`.instagram.reelStoreAddTrayReelsMethod
 import io.github.nexalloy.`2eno`.instagram.tigonStartRequestMethods
+import io.github.nexalloy.`2eno`.instagram.userAgentMethod
 import io.github.nexalloy.`2eno`.instagram.userIdGetterMethods
 import io.github.nexalloy.`2eno`.instagram.userIsPrivateMethod
 import org.json.JSONObject
@@ -117,7 +118,10 @@ val StealthFollow = patch(
     fun toast(text: String) = mainHandler.post { Toast.makeText(appContext, text, Toast.LENGTH_SHORT).show() }
 
     // The headers of Instagram's API requests, reused for the requests of the patch.
-    captureApiHeaders(::tigonStartRequestMethods.dexMethodList.map { it.getMethodInstance(classLoader) })
+    captureApiHeaders(::tigonStartRequestMethods.dexMethodList.map { it.getMethodInstance(classLoader) }, classLoader)
+    runCatching { ::userAgentMethod.method.apply { isAccessible = true } }
+        .onFailure { PatcherLog.error(it) { "User agent builder not found" } }
+        .getOrNull()?.let { userAgent -> ApiHeaders.userAgentProvider = { userAgent.invoke(null, appContext) as? String } }
 
     // Instagram's own parser turns the JSON of the API into reels.
     val parseReel: Method = ::reelResponseParserMethod.method.apply { isAccessible = true }
@@ -140,8 +144,7 @@ val StealthFollow = patch(
     val state = StealthReels()
 
     fun fetch(ids: Set<String>) {
-        val headers = ApiHeaders.headers
-        if (headers.isEmpty()) return log("no request headers yet")
+        if (ApiHeaders.headers.isEmpty()) return log("no request headers yet")
         var failed = false
         val fetched = ids.chunked(BATCH_SIZE).flatMap { batch ->
             val url = API + "feed/reels_media/?" + batch.joinToString("&") { "reel_ids=$it" }
@@ -149,7 +152,7 @@ val StealthFollow = patch(
             try {
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 30_000
-                headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+                ApiHeaders.forUrl(url).forEach { (name, value) -> connection.setRequestProperty(name, value) }
                 val code = connection.responseCode
                 if (code !in 200..299) {
                     log("reels_media returned HTTP $code")
