@@ -30,6 +30,7 @@ import io.github.nexalloy.`2eno`.instagram.collectionOptionsMethod
 import io.github.nexalloy.`2eno`.instagram.savedCollectionIdField
 import io.github.nexalloy.`2eno`.instagram.savedCollectionNameField
 import io.github.nexalloy.`2eno`.instagram.tigonStartRequestMethods
+import io.github.nexalloy.`2eno`.instagram.userAgentMethod
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -124,8 +125,10 @@ private class Export(val links: List<String>, val responses: String)
  * Instagram's own requests. [progress] is called with the number of links so far after each page.
  */
 private fun fetchLinks(collectionId: String, allPosts: Boolean, progress: (Int) -> Unit): Export {
-    val headers = ApiHeaders.headers
-    if (headers.isEmpty()) throw IOException("Instagram has not made a request yet, try again in a moment")
+    val headers = ApiHeaders.forUrl(API)
+    if (headers.keys.none { it.equals("Authorization", ignoreCase = true) }) {
+        throw IOException("Instagram's sign-in is not available yet. Scroll your feed for a moment and try again")
+    }
     val endpoints = if (allPosts) listOf("feed/saved/all/", "feed/saved/posts/")
     else listOf("feed/collection/$collectionId/all/", "feed/collection/$collectionId/posts/", "feed/collection/$collectionId/")
 
@@ -136,7 +139,7 @@ private fun fetchLinks(collectionId: String, allPosts: Boolean, progress: (Int) 
         try {
             for (page in 0 until MAX_PAGES) {
                 val url = API + endpoint + (maxId?.let { "?max_id=" + URLEncoder.encode(it, "UTF-8") } ?: "")
-                val text = get(url, headers)
+                val text = get(url, ApiHeaders.forUrl(url))
                 if (page == 0) responses.append("\n$endpoint:\n").append(text.take(200_000)).append('\n')
                 val body = JSONObject(text)
                 collectLinks(body, links)
@@ -212,7 +215,10 @@ val ExportCollection = patch(
     fun toast(context: Context, text: String) = mainHandler.post { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
 
     // The headers of Instagram's API requests, reused for the requests of the patch.
-    captureApiHeaders(::tigonStartRequestMethods.dexMethodList.map { it.getMethodInstance(classLoader) })
+    captureApiHeaders(::tigonStartRequestMethods.dexMethodList.map { it.getMethodInstance(classLoader) }, classLoader)
+    runCatching { ::userAgentMethod.method.apply { isAccessible = true } }
+        .onFailure { PatcherLog.error(it) { "User agent builder not found" } }
+        .getOrNull()?.let { userAgent -> ApiHeaders.userAgentProvider = { userAgent.invoke(null, appContext) as? String } }
 
     val collectionClass = classLoader.loadClass(SAVED_COLLECTION_CLASS)
     val idField = ::savedCollectionIdField.field.apply { isAccessible = true }

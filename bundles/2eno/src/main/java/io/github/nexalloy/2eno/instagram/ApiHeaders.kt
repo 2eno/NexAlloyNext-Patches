@@ -4,7 +4,9 @@ import android.util.Log
 import io.github.nexalloy.PatcherLog
 import io.github.nexalloy.hookMethod
 import java.lang.reflect.Member
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -35,6 +37,54 @@ internal object ApiHeaders {
     private var captured = 0
 
     private val objectFields = ConcurrentHashMap<Class<*>, List<Field>>()
+
+    // Instagram's IGTigonAuthHandler, which gives the sign-in headers (Authorization, IG-U-DS-USER-ID, ...) of a URL.
+    // Tigon adds them below the Java request, so they are not in the captured [headers].
+    @Volatile
+    private var authHandler: WeakReference<Any>? = null
+
+    @Volatile
+    private var authHeadersMethod: Method? = null
+
+    /** Builds Instagram's user agent ("Instagram <version> Android (...)"), which Tigon also adds natively. */
+    @Volatile
+    var userAgentProvider: (() -> String?)? = null
+
+    @Volatile
+    private var userAgent: String? = null
+
+    fun setAuthHandler(handler: Any) {
+        if (authHandler?.get() === handler) return
+        authHeadersMethod = authHeadersMethod ?: runCatching {
+            handler.javaClass.getMethod("getAllHeaders", String::class.java).apply { isAccessible = true }
+        }.onFailure { log("getAllHeaders not found: $it") }.getOrNull()
+        authHandler = WeakReference(handler)
+        log("auth handler captured")
+    }
+
+    /**
+     * The headers for a request to [url] as the signed-in account: the captured headers of Instagram's requests, the
+     * sign-in headers of the auth handler and the user agent.
+     */
+    fun forUrl(url: String): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        fun put(name: String, value: String) {
+            result.keys.firstOrNull { it.equals(name, ignoreCase = true) }?.let(result::remove)
+            result[name] = value
+        }
+        headers.forEach { (name, value) -> put(name, value) }
+        val handler = authHandler?.get()
+        val method = authHeadersMethod
+        if (handler != null && method != null) {
+            runCatching { method.invoke(handler, url) as? Map<*, *> }
+                .onFailure { log("could not get the sign-in headers: $it") }
+                .getOrNull()?.forEach { (name, value) -> if (name != null && value != null) put(name.toString(), value.toString()) }
+        }
+        val agent = userAgent ?: runCatching { userAgentProvider?.invoke() }
+            .onFailure { log("could not build the user agent: $it") }.getOrNull()?.also { userAgent = it }
+        agent?.let { put("User-Agent", it) }
+        return result
+    }
 
     /**
      * Reads the headers of an authenticated request among [args] (the `TigonServiceLayer.startRequest` request). The
@@ -90,8 +140,9 @@ private val headerCaptureHooked = AtomicBoolean()
 /**
  * Reads the headers of Instagram's API requests into [ApiHeaders] from `TigonServiceLayer.startRequest` ([methods]).
  * Hooked once, however many patches need the headers.
+ * Also keeps Instagram's auth handler for [ApiHeaders.forUrl].
  */
-internal fun captureApiHeaders(methods: List<Member>) {
+internal fun captureApiHeaders(methods: List<Member>, classLoader: ClassLoader) {
     if (!headerCaptureHooked.compareAndSet(false, true)) return
     methods.ifEmpty { throw Exception("TigonServiceLayer.startRequest not found") }.forEach { method ->
         method.hookMethod {
@@ -104,4 +155,16 @@ internal fun captureApiHeaders(methods: List<Member>) {
             }
         }
     }
+    // The auth handler, kept when it is created and whenever Tigon asks it for the headers of a request.
+    runCatching {
+        val authHandlerClass = classLoader.loadClass(AUTH_HANDLER_CLASS)
+        authHandlerClass.declaredConstructors.forEach { constructor ->
+            constructor.hookMethod { after { param -> param.thisObject?.let(ApiHeaders::setAuthHandler) } }
+        }
+        authHandlerClass.declaredMethods.filter { it.name == "getAllHeaders" }.forEach { method ->
+            method.hookMethod { before { param -> param.thisObject?.let(ApiHeaders::setAuthHandler) } }
+        }
+    }.onFailure { PatcherLog.error(it) { "Could not hook $AUTH_HANDLER_CLASS" } }
 }
+
+private const val AUTH_HANDLER_CLASS = "com.instagram.service.tigon.IGTigonAuthHandler"
