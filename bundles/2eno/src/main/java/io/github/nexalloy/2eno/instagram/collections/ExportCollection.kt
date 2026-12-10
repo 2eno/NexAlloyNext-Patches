@@ -117,12 +117,40 @@ private fun collectLinks(json: Any?, links: MutableSet<String>) {
     }
 }
 
-/** The links of a collection, and the first responses of the endpoints when no post was found in them. */
-private class Export(val links: List<String>, val responses: String)
+/**
+ * The links of a collection. [complete] is false when Instagram stopped answering before the last page;
+ * [responses] holds the first response of each endpoint and the failed ones, to see why.
+ */
+private class Export(val links: List<String>, val complete: Boolean, val responses: String)
+
+/** How long to wait before asking again for a page Instagram failed to give. */
+private val RETRY_DELAYS = listOf(2_000L, 5_000L, 10_000L)
+
+/**
+ * A page of a collection feed, retried when Instagram answers with an error ("status": "fail" or an HTTP error),
+ * which it does now and then for a page of a collection, in the app too. Null when every attempt failed.
+ */
+private fun fetchPage(url: String, failures: StringBuilder): JSONObject? {
+    for (attempt in 0..RETRY_DELAYS.size) {
+        if (attempt > 0) Thread.sleep(RETRY_DELAYS[attempt - 1])
+        val text = try {
+            get(url, ApiHeaders.forUrl(url))
+        } catch (e: IOException) {
+            failures.append("\n${url.removePrefix(API)} failed: $e\n")
+            continue
+        }
+        val body = runCatching { JSONObject(text) }.getOrNull()
+        if (body != null && body.optString("status") != "fail") return body
+        failures.append("\n${url.removePrefix(API)}:\n").append(text.take(2_000)).append('\n')
+    }
+    return null
+}
 
 /**
  * The links of all posts of a collection, fetched page by page from the collection feed with the headers of
- * Instagram's own requests. [progress] is called with the number of links so far after each page.
+ * Instagram's own requests. When Instagram stops giving pages of one endpoint, the next endpoint is read too and its
+ * posts are added, so a page Instagram fails to give in one feed may still be read in another. [progress] is called
+ * with the number of links so far after each page.
  */
 private fun fetchLinks(collectionId: String, allPosts: Boolean, progress: (Int) -> Unit): Export {
     val headers = ApiHeaders.forUrl(API)
@@ -133,34 +161,34 @@ private fun fetchLinks(collectionId: String, allPosts: Boolean, progress: (Int) 
     else listOf("feed/collection/$collectionId/all/", "feed/collection/$collectionId/posts/", "feed/collection/$collectionId/")
 
     val responses = StringBuilder("Request headers: ${headers.keys.sorted()}\n")
+    val links = LinkedHashSet<String>()
     for (endpoint in endpoints) {
-        val links = LinkedHashSet<String>()
         var maxId: String? = null
-        try {
-            for (page in 0 until MAX_PAGES) {
-                val url = API + endpoint + (maxId?.let { "?max_id=" + URLEncoder.encode(it, "UTF-8") } ?: "")
-                val text = get(url, ApiHeaders.forUrl(url))
-                if (page == 0) responses.append("\n$endpoint:\n").append(text.take(200_000)).append('\n')
-                val body = JSONObject(text)
-                collectLinks(body, links)
-                if (page == 0 && links.isEmpty()) log("$endpoint: no posts in the keys ${body.keys().asSequence().toList()}")
-                progress(links.size)
-                // The collection feeds ("/all/") nest the paging in "save_media_response", the others have it at the top.
-                val response = body.optJSONObject("save_media_response") ?: body
-                fun paging(key: String) = if (response.has(key)) response else body
-                maxId = paging("next_max_id").optString("next_max_id").takeIf { it.isNotEmpty() && it != "null" }
-                if (!paging("more_available").optBoolean("more_available") || maxId == null) break
-                Thread.sleep(400)
+        for (page in 0 until MAX_PAGES) {
+            val url = API + endpoint + (maxId?.let { "?max_id=" + URLEncoder.encode(it, "UTF-8") } ?: "")
+            val body = fetchPage(url, responses)
+            if (body == null) {
+                log("$endpoint stopped at page ${page + 1} with ${links.size} links")
+                break
             }
-            // An endpoint without posts may only not fit this collection: the next one is tried.
-            if (links.isNotEmpty()) return Export(links.toList(), "")
-        } catch (e: Exception) {
-            if (links.isNotEmpty()) throw e
-            log("$endpoint failed: $e")
-            responses.append("\n$endpoint failed: $e\n")
+            if (page == 0) responses.append("\n$endpoint:\n").append(body.toString().take(20_000)).append('\n')
+            val before = links.size
+            collectLinks(body, links)
+            if (page == 0 && links.size == before) log("$endpoint: no posts in the keys ${body.keys().asSequence().toList()}")
+            progress(links.size)
+            // The collection feeds ("/all/") nest the paging in "save_media_response", the others have it at the top.
+            val response = body.optJSONObject("save_media_response") ?: body
+            fun paging(key: String) = if (response.has(key)) response else body
+            maxId = paging("next_max_id").optString("next_max_id").takeIf { it.isNotEmpty() && it != "null" }
+            if (!paging("more_available").optBoolean("more_available") || maxId == null) {
+                // The last page: complete, unless this endpoint gave nothing and another one may.
+                if (links.isNotEmpty()) return Export(links.toList(), complete = true, responses = "")
+                break
+            }
+            Thread.sleep(400)
         }
     }
-    return Export(emptyList(), responses.toString())
+    return Export(links.toList(), complete = false, responses = responses.toString())
 }
 
 private fun get(url: String, headers: Map<String, String>): String {
@@ -286,6 +314,11 @@ val ExportCollection = patch(
                 }
                 val text = links.joinToString("\n", postfix = "\n")
                 val file = saveText(appContext, name, text)
+                // Instagram stopped giving pages before the end: what was read is exported, and its answers saved.
+                val incomplete = if (export.complete) "" else {
+                    saveText(appContext, "$name (Instagram response)", export.responses)
+                    ". Instagram stopped loading more (like when scrolling in the app), try again later for the rest"
+                }
                 mainHandler.post {
                     try {
                         val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -295,7 +328,8 @@ val ExportCollection = patch(
                     }
                     Toast.makeText(
                         appContext,
-                        "${links.size} links copied" + (file?.let { ", saved to Downloads/$EXPORT_FOLDER/$it" } ?: ""),
+                        "${links.size} links copied" + (file?.let { ", saved to Downloads/$EXPORT_FOLDER/$it" } ?: "") +
+                            incomplete,
                         Toast.LENGTH_LONG,
                     ).show()
                     // A very long list does not fit in an intent; it is in the file then.
