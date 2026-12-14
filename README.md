@@ -40,7 +40,7 @@ Ported from [Piko](https://github.com/crimera/piko).
 
 ### 2eno Patches (`2eno-*.nxb`)
 
-Spotify, Kleinanzeigen, Untappd and InterPals patches, sharing their extension code with
+Spotify, Kleinanzeigen, Untappd, InterPals and Piktures patches, the first four sharing their extension code with
 [2eno Patches](https://github.com/2eno/2eno-patches) for Morphe. 
 
 | App | Patches |
@@ -49,6 +49,7 @@ Spotify, Kleinanzeigen, Untappd and InterPals patches, sharing their extension c
 | Kleinanzeigen | Hide ads, hide Pur, sanitize sharing links |
 | Untappd | Hide ads, feed ads and sponsored content |
 | InterPals | Hide ads, disable ad placements, download photos, feed age and gender filter |
+| Piktures | Demo theme (the colors of the Piktures web demo, light and dark), Secret Space albums (photos moved to the Secret Space go into an album named after their album) |
 
 ## ⭐ Credits
 

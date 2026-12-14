@@ -6,6 +6,7 @@ import io.github.nexalloy.PatchBundle
 import io.github.nexalloy.`2eno`.instagram.InstagramPatches
 import io.github.nexalloy.`2eno`.interpals.InterPalsPatches
 import io.github.nexalloy.`2eno`.kleinanzeigen.KleinanzeigenPatches
+import io.github.nexalloy.`2eno`.piktures.PikturesPatches
 import io.github.nexalloy.`2eno`.spotify.SpotifyPatches
 import io.github.nexalloy.`2eno`.untappd.UntappdPatches
 
@@ -30,6 +31,10 @@ object Patches2eno : PatchBundle {
         AppPatchInfo(
             "InterPals", "net.interpals", InterPalsPatches,
             targets = listOf(AppTarget("2.16.1")), appIconColor = 0x3B6EA5,
+        ),
+        AppPatchInfo(
+            "Piktures", "com.diune.pictures", PikturesPatches,
+            targets = listOf(AppTarget("2.27")), appIconColor = 0x22C384,
         ),
     )
 }
