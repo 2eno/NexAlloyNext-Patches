@@ -124,6 +124,37 @@ internal object DemoPalette {
         set(SURFACE_CONTAINER_LOWEST, theme.background)
     }
 
+    /**
+     * Replaces the colors of a Material 3 `NavigationBarItemColors` or `NavigationRailItemColors`, given as their
+     * constructor arguments (selected icon, selected text, selected indicator, unselected icon, unselected text,
+     * disabled icon, disabled text), with the tab bar of the demo: the selected tab in the text color on a pill of that
+     * color at 16 %, the other tabs in the second text color.
+     */
+    fun applyToNavigationItemColors(colors: Array<Any?>) {
+        val selectedText = colors[1] as Long
+        if (!selectedText.isSrgbComposeColor()) return
+        // Light text belongs to the dark theme.
+        val theme = theme(!isDark(selectedText.argb))
+        val selected = composeColor(theme.text)
+        val unselected = composeColor(theme.text2)
+        colors[0] = selected
+        colors[1] = selected
+        colors[2] = composeColor(withAlpha(theme.text, SELECTED_PILL_ALPHA))
+        colors[3] = unselected
+        colors[4] = unselected
+        colors[5] = composeColor(withAlpha(theme.text2, DISABLED_ALPHA))
+        colors[6] = colors[5]
+    }
+
+    private fun withAlpha(argb: Int, alpha: Float) =
+        ((alpha * 255 + 0.5f).toInt() shl 24) or (argb and 0xFFFFFF)
+
+    /** The selected tab of the demo, `rgb(var(--accent) / .16)`. */
+    private const val SELECTED_PILL_ALPHA = 0.16f
+
+    /** Material 3 shows disabled content at 38 %. */
+    private const val DISABLED_ALPHA = 0.38f
+
     /** Replaces the green of the app with the green of the demo, keeping the alpha. */
     private fun mapAccent(color: Long, theme: ThemeColors): Long {
         if (!color.isSrgbComposeColor()) return color

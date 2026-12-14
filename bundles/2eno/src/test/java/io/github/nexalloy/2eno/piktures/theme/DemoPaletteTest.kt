@@ -81,4 +81,24 @@ class DemoPaletteTest {
         assertFalse(DemoPalette.isDark(0xFFF7F6FB.toInt()))
         assertFalse(DemoPalette.isDark(DemoPalette.light.background))
     }
+
+    @Test
+    fun tabBarGetsTheSubtlePillOfTheDemo() {
+        // The app's tab colors after the demo palette: page background, text, text and muted text.
+        val dark = composeColors(0xFF0B0B0D, 0xFFF4F4F5, 0xFFF4F4F5, 0xFFA1A1AA, 0xFFA1A1AA, 0x61A1A1AA, 0x61A1A1AA)
+        val light = composeColors(0xFFFFFFFF, 0xFF111113, 0xFF111113, 0xFF55555E, 0xFF55555E, 0x6155555E, 0x6155555E)
+        DemoPalette.applyToNavigationItemColors(dark)
+        DemoPalette.applyToNavigationItemColors(light)
+
+        assertEquals(0xFFF4F4F5.toInt(), dark.argb(0))
+        assertEquals(0x29F4F4F5, dark.argb(2))
+        assertEquals(0xFFA1A1AA.toInt(), dark.argb(3))
+        assertEquals(0x61A1A1AA, dark.argb(6))
+        assertEquals(0xFF111113.toInt(), light.argb(0))
+        assertEquals(0x29111113, light.argb(2))
+        assertEquals(0xFF55555E.toInt(), light.argb(4))
+
+        val again = dark.copyOf().also(DemoPalette::applyToNavigationItemColors)
+        assertArrayEquals(dark, again)
+    }
 }

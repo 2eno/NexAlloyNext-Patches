@@ -7,6 +7,7 @@ import android.content.res.TypedArray
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import io.github.nexalloy.`2eno`.piktures.colorSchemeConstructor
+import io.github.nexalloy.`2eno`.piktures.navigationItemColorsConstructors
 import io.github.nexalloy.`2eno`.piktures.pikturesColorsConstructor
 import io.github.nexalloy.hookMethod
 import io.github.nexalloy.patch
@@ -49,6 +50,13 @@ val DemoTheme = patch(
     // The Material 3 color scheme of the Compose screens, used by components such as dialogs, menus and switches.
     ::colorSchemeConstructor.hookMethod {
         before { DemoPalette.applyToColorScheme(it.args) }
+    }
+
+    // The tabs of the bottom bar, and of the side bar in landscape: a subtle pill for the selected tab, as in the demo.
+    ::navigationItemColorsConstructors.dexMethodList.forEach {
+        it.hookMethod {
+            before { param -> DemoPalette.applyToNavigationItemColors(param.args) }
+        }
     }
 
     // The color resources, used by the screens built with views, such as the settings, and by colorResource().

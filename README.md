@@ -49,7 +49,7 @@ Spotify, Kleinanzeigen, Untappd, InterPals and Piktures patches, the first four 
 | Kleinanzeigen | Hide ads, hide Pur, sanitize sharing links |
 | Untappd | Hide ads, feed ads and sponsored content |
 | InterPals | Hide ads, disable ad placements, download photos, feed age and gender filter |
-| Piktures | Demo theme (the colors of the Piktures web demo, light and dark), Secret Space albums (photos moved to the Secret Space go into an album named after their album) |
+| Piktures | Demo theme (the colors of the Piktures web demo, light and dark, with its tab bar), Secret Space albums (photos moved to the Secret Space go into an album named after their album), Vault button (in the bar of the photo selection, hidden with the Secret Space) |
 
 ## ⭐ Credits
 

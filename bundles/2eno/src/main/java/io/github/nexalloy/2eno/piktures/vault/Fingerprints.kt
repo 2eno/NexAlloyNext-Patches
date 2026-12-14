@@ -3,6 +3,7 @@ package io.github.nexalloy.`2eno`.piktures.vault
 import io.github.nexalloy.morphe.findMethodDirect
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.enums.StringMatchType
+import org.luckypray.dexkit.result.MethodData
 
 // Fingerprints for the Secret Space patch, checked against Piktures 2.27 (build 1062).
 
@@ -24,14 +25,35 @@ val albumContainerConstructor = findMethodDirect {
  * The getter of the album container that the gallery shows. The actions on the selected photos, such as moving them
  * to the Secret Space, read it when they start.
  */
-val shownAlbumContainerGetter = findMethodDirect {
+private fun DexKitBridge.shownAlbumContainerGetterData(): MethodData {
     val containerClass = albumContainerClass().name
-    findMethod {
+    return findMethod {
         matcher {
             returnType = containerClass
             paramCount = 0
         }
     }.single()
+}
+
+val shownAlbumContainerGetter = findMethodDirect { shownAlbumContainerGetterData() }
+
+/**
+ * The action mode of the photo selection, which keeps the gallery's view model. Its menu has "Move to Secret" in the
+ * "More" submenu.
+ */
+private fun DexKitBridge.selectionActionModeClass() = findClass {
+    matcher {
+        addInterface("android.view.ActionMode\$Callback")
+        addFieldForType(shownAlbumContainerGetterData().declaredClassName)
+    }
+}.single()
+
+val selectionActionModeCreate = findMethodDirect {
+    selectionActionModeClass().methods.single { it.name == "onCreateActionMode" }
+}
+
+val selectionActionClicked = findMethodDirect {
+    selectionActionModeClass().methods.single { it.name == "onActionItemClicked" }
 }
 
 /**
