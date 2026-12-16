@@ -656,18 +656,33 @@ val DownloadMedia = patch(
             before { param -> if (resumedProfile.get() === param.thisObject) resumedProfile = WeakReference(null) }
         }
 
+        val imageUrlGetWidth = runCatching { imageUrlClass.getMethod("getWidth") }.getOrNull()
+        // The size in a CDN URL: "/s150x150/" in older URLs, "stp=dst-jpg_s150x150_tt6" or "_p1080x1080" in newer.
+        val sizeInUrl = Regex("[/_][sp](\\d+)x\\d+")
+
         /**
-         * The URL of the profile picture of the profile on screen.
+         * The pixel size of a profile picture variant: its width, or the size in its CDN URL, whichever is larger.
+         */
+        fun sizeOf(image: Any, url: String): Int {
+            val width = imageUrlGetWidth?.let { runCatching { it.invoke(image) as? Int }.getOrNull() } ?: 0
+            val fromUrl = sizeInUrl.find(url)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            return maxOf(width, fromUrl)
+        }
+
+        /**
+         * The URL of the largest profile picture of the profile on screen. The User has several ImageUrl getters
+         * (a small thumbnail and the HD variants), and the first is the thumbnail, so the largest one is chosen.
          */
         fun pictureUrl(): String? {
             val user = resumedProfile.get()?.let { profileUser.invoke(it) }
                 ?: return null.also { log("no profile user") }
-            for (getter in pictureGetters) {
-                val image = runCatching { getter.invoke(user) }.getOrNull() ?: continue
+            val variants = pictureGetters.mapNotNull { getter ->
+                val image = runCatching { getter.invoke(user) }.getOrNull() ?: return@mapNotNull null
                 val url = runCatching { imageUrlGetUrl.invoke(image) as? String }.getOrNull()
-                if (!url.isNullOrEmpty()) return url
+                if (url.isNullOrEmpty()) null else url to sizeOf(image, url)
             }
-            return null.also { log("no profile picture url on the user") }
+            log("profile picture variants: ${variants.joinToString { "${it.second}" }}")
+            return variants.maxByOrNull { it.second }?.first ?: null.also { log("no profile picture url on the user") }
         }
 
         ::profilePictureActionsMethod.hookMethod {
