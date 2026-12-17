@@ -7,8 +7,8 @@ android {
 
     defaultConfig {
         applicationId = "io.github.nexalloy.patches.piko"
-        versionCode = 17
-        versionName = "1.1.12"
+        versionCode = 18
+        versionName = "1.1.13"
     }
 }
 

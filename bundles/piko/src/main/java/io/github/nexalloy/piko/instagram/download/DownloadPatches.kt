@@ -642,11 +642,22 @@ val DownloadMedia = patch(
             .apply { isAccessible = true }
         val imageUrlClass = classLoader.loadClass("com.instagram.common.typedurl.ImageUrl")
         val imageUrlGetUrl = imageUrlClass.getMethod("getUrl")
-        // The no-argument getters of User returning an ImageUrl: the profile picture and its HD variant.
+        // The no-argument getters of User returning an ImageUrl: the small profile picture (150 px) and the pictures
+        // of the Threads profile (its profile picture and cover photo).
         val pictureGetters = userClass.methods
             .filter { it.parameterCount == 0 && imageUrlClass.isAssignableFrom(it.returnType) }
             .onEach { it.isAccessible = true }
-        if (pictureGetters.isEmpty()) throw Exception("No profile picture getter on User")
+        // The HD profile picture, "hd_profile_pic_url_info", is a ProfilePicUrlInfo (getUrl, getWidth), not an
+        // ImageUrl.
+        val hdPictureClass = runCatching { classLoader.loadClass("com.instagram.api.schemas.ProfilePicUrlInfo") }
+            .onFailure { log("no ProfilePicUrlInfo: $it") }.getOrNull()
+        val hdPictureGetters = hdPictureClass?.let { hdClass ->
+            userClass.methods.filter { it.parameterCount == 0 && hdClass.isAssignableFrom(it.returnType) }
+                .onEach { it.isAccessible = true }
+        }.orEmpty()
+        val hdPictureGetUrl = hdPictureClass?.let { runCatching { it.getMethod("getUrl") }.getOrNull() }
+        val hdPictureGetWidth = hdPictureClass?.let { runCatching { it.getMethod("getWidth") }.getOrNull() }
+        if (pictureGetters.isEmpty() && hdPictureGetters.isEmpty()) throw Exception("No profile picture getter on User")
 
         var resumedProfile = WeakReference<Any>(null)
         profileClass.getDeclaredMethod("onResume").hookMethod {
@@ -669,20 +680,32 @@ val DownloadMedia = patch(
             return maxOf(width, fromUrl)
         }
 
+        // Instagram profile pictures are stored under "t51.<n>-19/", Threads cover photos elsewhere.
+        val profilePicturePath = Regex("/t\\d+\\.\\d+-19/")
+
         /**
-         * The URL of the largest profile picture of the profile on screen. The User has several ImageUrl getters
-         * (a small thumbnail and the HD variants), and the first is the thumbnail, so the largest one is chosen.
+         * The URL of the largest profile picture of the profile on screen: the HD picture when the profile has it,
+         * otherwise the largest ImageUrl that is a profile picture (not the Threads cover photo).
          */
         fun pictureUrl(): String? {
             val user = resumedProfile.get()?.let { profileUser.invoke(it) }
                 ?: return null.also { log("no profile user") }
-            val variants = pictureGetters.mapNotNull { getter ->
+            val hd = hdPictureGetters.mapNotNull { getter ->
+                val info = runCatching { getter.invoke(user) }.getOrNull() ?: return@mapNotNull null
+                val url = runCatching { hdPictureGetUrl?.invoke(info) as? String }.getOrNull()
+                if (url.isNullOrEmpty()) return@mapNotNull null
+                val width = runCatching { hdPictureGetWidth?.invoke(info) as? Int }.getOrNull() ?: 0
+                url to maxOf(width, sizeInUrl.find(url)?.groupValues?.get(1)?.toIntOrNull() ?: 0)
+            }
+            val images = pictureGetters.mapNotNull { getter ->
                 val image = runCatching { getter.invoke(user) }.getOrNull() ?: return@mapNotNull null
                 val url = runCatching { imageUrlGetUrl.invoke(image) as? String }.getOrNull()
                 if (url.isNullOrEmpty()) null else url to sizeOf(image, url)
-            }
-            log("profile picture variants: ${variants.joinToString { "${it.second}" }}")
-            return variants.maxByOrNull { it.second }?.first ?: null.also { log("no profile picture url on the user") }
+            }.let { all -> all.filter { profilePicturePath.containsMatchIn(it.first) }.ifEmpty { all } }
+            log("profile picture variants: HD ${hd.map { it.second }}, others ${images.map { it.second }}")
+            // The HD picture whenever the profile has it, even when its size is not known.
+            return (hd.maxByOrNull { it.second } ?: images.maxByOrNull { it.second })?.first
+                ?: null.also { log("no profile picture url on the user") }
         }
 
         ::profilePictureActionsMethod.hookMethod {
