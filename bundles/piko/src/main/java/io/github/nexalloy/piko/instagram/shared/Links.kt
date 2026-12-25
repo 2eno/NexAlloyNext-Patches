@@ -16,7 +16,10 @@ object Links {
     private val functionalParameters = setOf("comment_id", "img_index", "open_comments", "story_media_id")
 
     /** Query parameters of other links, that only track the share. */
-    private val trackingParameters = setOf("igsh", "igsi", "utm_source", "utm_medium", "utm_content", "fbclid", "si")
+    private val trackingParameters = setOf(
+        "igsh", "igsi", "utm_source", "utm_medium", "utm_content", "fbclid", "si", "stkn", "mdxt",
+        "cplk", "obrf", "vrfl", "rpxt"
+    )
 
     /**
      * Removes all but functional query parameters from Instagram links
