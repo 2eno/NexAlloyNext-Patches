@@ -84,6 +84,10 @@ class InstagramSharedTest {
             "https://example.com/?id=1#top",
             Links.sanitizeUrl("https://example.com/?utm_source=ig&id=1&fbclid=x#top"),
         )
+        assertEquals(
+            "https://example.com/?id=1",
+            Links.sanitizeUrl("https://example.com/?id=1&stkn=x&mdxt=y&cplk=z&obrf=w&vrfl=v&rpxt=u"),
+        )
         assertEquals("https://example.com/a", Links.sanitizeUrl("https://example.com/a"))
         assertEquals("not a url", Links.sanitizeUrl("not a url"))
     }
